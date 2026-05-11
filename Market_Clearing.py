@@ -12,7 +12,9 @@ def time_cycling(t: int, t_start: int, t_end: int):
 def market_clearing_model(UnitCommitment):
     t_start = UnitCommitment.time_steps[0]
     t_end = UnitCommitment.time_steps[-1]
-    time_steps_half = [t for t in UnitCommitment.time_steps if t <= t_start + 47]
+    time_steps_energy = [t for t in UnitCommitment.time_steps if 1 <= t <= 40 or 85 <= t <= 95]
+    time_steps_cap    = [t for t in UnitCommitment.time_steps if 41 <= t <= 85]
+    time_steps_charge = time_steps_energy + time_steps_cap
 
     m = pe.ConcreteModel()
     m.dual = pe.Suffix(direction=pe.Suffix.IMPORT)
@@ -25,7 +27,9 @@ def market_clearing_model(UnitCommitment):
     m.lines = pe.Set(initialize=UnitCommitment.lines, dimen=1)
     m.buses = pe.Set(initialize=UnitCommitment.buses, dimen=1)
     m.loads = pe.Set(initialize=UnitCommitment.loads, dimen=1)
-    m.time_steps_half = pe.Set(initialize=time_steps_half, dimen=1)
+    m.time_steps_energy = pe.Set(initialize=time_steps_energy, dimen=1)
+    m.time_steps_cap    = pe.Set(initialize=time_steps_cap,    dimen=1)
+    m.time_steps_charge = pe.Set(initialize=time_steps_charge, dimen=1)
 
     # 提取 DeterministicProfiles 实例
     depro_obj = UnitCommitment.deterministic_profiles[0]
@@ -73,6 +77,7 @@ def market_clearing_model(UnitCommitment):
 
     # 【新增】：跨区通道容量收费专用的日最大传输量变量
     m.max_flowdc = pe.Var(m.interconnector, domain=pe.NonNegativeReals)
+    m.max_flowdc_cap = pe.Var(m.interconnector, domain=pe.NonNegativeReals)
 
     m.theta = pe.Var(m.buses, m.time_steps)
 
@@ -85,14 +90,14 @@ def market_clearing_model(UnitCommitment):
     m.production_cost = pe.Var(m.generatorsconv, m.time_steps, domain=pe.NonNegativeReals)
     m.startup_cost = pe.Var(m.generatorsconv, m.time_steps, domain=pe.NonNegativeReals)
     m.shutdown_cost = pe.Var(m.generatorsconv, m.time_steps, domain=pe.NonNegativeReals)
-    m.interconnector_cost = pe.Var(m.interconnector, m.time_steps_half, domain=pe.NonNegativeReals)
+    m.interconnector_cost = pe.Var(m.interconnector, m.time_steps_charge, domain=pe.NonNegativeReals)
 
     # --- 目标函数 ---
     def total_costs_rule(m):
         penalty = 10000 * sum(m.load_shed[b, t] for b in m.buses for t in m.time_steps)
         cost = (sum(m.production_cost[g, t] + m.startup_cost[g, t] + m.shutdown_cost[g, t]
                     for g in m.generatorsconv for t in m.time_steps) +
-                sum(m.interconnector_cost[inter, t] for inter in m.interconnector for t in m.time_steps_half))
+                sum(m.interconnector_cost[inter, t] for inter in m.interconnector for t in m.time_steps_charge))
         return cost + penalty
 
     m.objective = pe.Objective(rule=total_costs_rule, sense=pe.minimize)
@@ -121,15 +126,25 @@ def market_clearing_model(UnitCommitment):
 
     m.max_flowdc_calc = pe.Constraint(m.interconnector, m.time_steps, rule=max_flowdc_rule)
 
+    def max_flowdc_cap_rule(m, inter, t):
+        return m.max_flowdc_cap[inter] >= m.flowdc_pos[inter, t] + m.flowdc_neg[inter, t]
+
+    m.max_flowdc_cap_calc = pe.Constraint(m.interconnector, m.time_steps_cap, rule=max_flowdc_cap_rule)
+
     # 【容量收费核心修正】：使用纯代数公式，避免了 Expr_if 引起的崩溃。
     # 当 m.is_unified = 0 时，使用 inter.Tariff 一线一价。
     # 当 m.is_unified = 1 时，使用 m.intertariff 统一电价。
-    def inter_cost_rule(m, inter, t):
-        return m.interconnector_cost[inter, t] == (
-                (1 - m.is_unified) * inter.Tariff + m.is_unified * m.intertariff
-        ) * m.max_flowdc[inter]
+    def inter_cost_energy_rule(m, inter, t):
+        tariff = (1 - m.is_unified) * inter.Tariff + m.is_unified * m.intertariff
+        return m.interconnector_cost[inter, t] == tariff * (m.flowdc_pos[inter, t] + m.flowdc_neg[inter, t])
 
-    m.inter_cost_calc = pe.Constraint(m.interconnector, m.time_steps_half, rule=inter_cost_rule)
+    m.inter_cost_energy = pe.Constraint(m.interconnector, m.time_steps_energy, rule=inter_cost_energy_rule)
+
+    def inter_cost_cap_rule(m, inter, t):
+        tariff = (1 - m.is_unified) * inter.Tariff + m.is_unified * m.intertariff
+        return m.interconnector_cost[inter, t] == tariff * m.max_flowdc_cap[inter]
+
+    m.inter_cost_cap = pe.Constraint(m.interconnector, m.time_steps_cap, rule=inter_cost_cap_rule)
 
     def startup_cost_rule(m, g, t):
         return m.startup_cost[g, t] == g.STARTUP_COST * m.v[g, t]

@@ -188,7 +188,7 @@ if __name__ == "__main__":
     # 计算总成本
     cost_prod = sum(pe.value(m.production_cost[g, t]) for g in m.generatorsconv for t in m.time_steps)
     cost_start = sum(pe.value(m.startup_cost[g, t]) for g in m.generatorsconv for t in m.time_steps)
-    cost_inter = sum(pe.value(m.interconnector_cost[inter,t]) for inter in m.interconnector for t in m.time_steps_half )
+    cost_inter = sum(pe.value(m.interconnector_cost[inter,t]) for inter in m.interconnector for t in m.time_steps_charge )
     # cost_inter = sum(pe.value(m.interconnector_cost[inter, t]) for inter in m.interconnector for t in m.time_steps)
     # cost_inter = sum(pe.value(m.interconnector_cost[inter, t]) for inter in m.interconnector
     print(f"   总生产成本: {cost_prod:.2f}元")
@@ -341,7 +341,7 @@ if __name__ == "__main__":
         'flow_pos':pe.value(m.flowdc_pos[inter, t]),
         'flow_neg':pe.value(m.flowdc_neg[inter, t]),
         'Loss':(pe.value(m.flowdc_pos[inter, t])+pe.value(m.flowdc_neg[inter, t]))* (1 - inter.Efficiency),
-        'Cost': pe.value(m.interconnector_cost[inter, t]) if t in m.time_steps_half else 0,
+        'Cost': pe.value(m.interconnector_cost[inter, t]) if t in m.time_steps_charge else 0,
         'Tariff':inter.Tariff,
         'Efficiency':inter.Efficiency,
         'Block_Price': round(-m.dual[m.inter_ub[inter, t]], 2),
